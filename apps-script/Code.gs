@@ -15,7 +15,8 @@ var TABS = {
   // One row for each retest marked on the map. It keeps the test before it, and the tracker text seen at that time.
   Retests: ['action_id', 'site_id', 'name', 'done_at', 'prev_by', 'prev_at', 'tracker_seen', 'state'],
   // A copy of what the main tracker says. The script fills it. Do not edit it by hand.
-  Tracker: ['site_id', 'celcom_result', 'celcom_retest', 'digi_result', 'digi_retest'],
+  // *_first is the Retest text that came with the result. It is the reason of the fail, not a CD decision.
+  Tracker: ['site_id', 'celcom_result', 'celcom_retest', 'celcom_first', 'digi_result', 'digi_retest', 'digi_first'],
   Log: ['action_id', 'action', 'site_id', 'name', 'result', 'text', 'pressed_at', 'received_at']
 };
 
@@ -225,7 +226,7 @@ function badSiteIds_() {
  *   pending  not tested yet
  *   tested   marked done on the map, waiting for DTA
  *   failed   DTA fail, waiting for the CD decision
- *   retest   DTA fail and CD has decided: go again
+ *   retest   DTA fail and the Retest text has changed since the fail: CD has decided, go again
  *   closed   DTA pass, or no more action
  */
 function stages_() {
@@ -239,7 +240,8 @@ function stages_() {
   });
   rows_('Sites').forEach(function (r) {
     var id = String(r[0]), done = String(r[7]).trim().toLowerCase() === 'done';
-    var t = tracker[id] || ['', '', '', ''], list = retests[id] || [], seen = t.join(' | ');
+    var t = tracker[id] || ['', '', '', '', '', ''], list = retests[id] || [];
+    var seen = [t[0], t[1], t[3], t[4]].join(' | ');
     var stage = trackerStage_(t);
     if (stage === 'open') stage = done ? 'tested' : 'pending';
     // Retested on the map, and the tracker still says the same as before that retest: DTA has not checked it yet.
@@ -247,27 +249,27 @@ function stages_() {
     if (last && done && last.at === iso_(r[9]) && last.seen === seen) stage = 'tested';
     var parts = [];
     if (t[0] || t[1]) parts.push('Celcom: ' + [t[0], t[1] === 'NO' ? '' : t[1]].filter(String).join('. '));
-    if (t[2] || t[3]) parts.push('Digi: ' + [t[2], t[3] === 'NO' ? '' : t[3]].filter(String).join('. '));
+    if (t[3] || t[4]) parts.push('Digi: ' + [t[3], t[4] === 'NO' ? '' : t[4]].filter(String).join('. '));
     if (!out[id]) out[id] = { stage: stage, seen: seen, retests: list, result: parts.join('\n') };
   });
   return out;
 }
 
 function trackerStage_(t) {
-  var a = [opState_(t[0], t[1]), opState_(t[2], t[3])];
+  var a = [opState_(t[0], t[1], t[2]), opState_(t[3], t[4], t[5])];
   if (a.indexOf('failed') >= 0) return 'failed';
   if (a.indexOf('retest') >= 0) return 'retest';
   return a[0] === 'closed' && a[1] === 'closed' ? 'closed' : 'open';
 }
 
-function opState_(result, retest) {
+function opState_(result, retest, first) {
   if (/pass on retest|no further action/i.test(retest)) return 'closed';
   if (!result) return 'open';
   // "Not Pass ... | Retest 27-Oct-26: PASS ..." counts by its last part.
   var last = result.split(/retest/i).pop();
   if (/\bpass\b/i.test(last) && !/not pass|fail/i.test(last)) return 'closed';
   if (/^no$/i.test(retest)) return 'closed';
-  return !retest || /cd decide/i.test(retest) ? 'failed' : 'retest';
+  return !retest || retest === first || /cd decide/i.test(retest) ? 'failed' : 'retest';
 }
 
 /** Copy the DTA result and Retest columns of our sites into the Tracker tab, at most once a minute. */
@@ -280,13 +282,20 @@ function refreshTracker_() {
     if (Date.now() - Number(props.getProperty('TRACKER_AT') || 0) < TRACKER_EVERY_MS) return;
     props.setProperty('TRACKER_AT', String(Date.now()));
     var rows = readTracker_();
-    var old = rows_('Tracker').map(function (r) { return r.join('\t'); });
+    var before = {};
+    var old = rows_('Tracker').map(function (r) { before[String(r[0])] = r.map(String); return r.join('\t'); });
+    // Remember the first Retest text for each result. A new result starts again.
+    rows = rows.map(function (r) {
+      var o = before[r[0]] || [];
+      var first = function (result, retest, i) { return o[i] === result && o[i + 2] ? o[i + 2] : retest; };
+      return [r[0], r[1], r[2], first(r[1], r[2], 1), r[3], r[4], first(r[3], r[4], 4)];
+    });
     var fresh = rows.map(function (r) { return r.join('\t'); });
     if (old.join('\n') !== fresh.join('\n')) {
-      while (rows.length < old.length) rows.push(['', '', '', '', '']);
+      while (rows.length < old.length) rows.push(['', '', '', '', '', '', '']);
       var sh = tab_('Tracker');
       if (rows.length + 1 > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), rows.length);
-      if (rows.length) sh.getRange(2, 1, rows.length, 5).setNumberFormat('@').setRichTextValues(rows.map(function (r) { return r.map(rich_); }));
+      if (rows.length) sh.getRange(2, 1, rows.length, 7).setNumberFormat('@').setRichTextValues(rows.map(function (r) { return r.map(rich_); }));
       SpreadsheetApp.flush();
     }
     props.deleteProperty('TRACKER_ERROR');
