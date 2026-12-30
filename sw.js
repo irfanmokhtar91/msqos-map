@@ -1,5 +1,5 @@
 /* Keeps the page itself on the phone so it opens without signal. Site data is kept by the page, not here. */
-const CACHE = 'msqos-map-v1';
+const CACHE = 'msqos-map-v2';
 const FILES = ['./', 'vendor/leaflet.js', 'vendor/leaflet.css', 'icon.png'];
 
 self.addEventListener('install', e => {

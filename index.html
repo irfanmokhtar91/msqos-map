@@ -34,7 +34,7 @@ header { background:var(--bar); color:#fff; padding:calc(8px + env(safe-area-ins
 #tools { padding:8px; display:grid; grid-template-columns:1fr 1fr; gap:8px; border-bottom:1px solid var(--line); }
 #tools input,#tools select { width:100%; min-width:0; height:46px; border:2px solid #555; border-radius:8px; background:#fff; padding:0 10px; }
 .seg { display:flex; border:2px solid #555; border-radius:8px; overflow:hidden; height:46px; }
-.seg button { flex:1; border:0; background:#fff; padding:0 4px; }
+.seg button { flex:1 1 auto; font-size:16px; border:0; background:#fff; padding:0 4px; }
 .seg button + button { border-left:1px solid #555; }
 .seg button[aria-pressed=true] { background:var(--bar); color:#fff; font-weight:700; }
 #status,#view { grid-column:1 / -1; }
@@ -69,8 +69,12 @@ main { flex:1; position:relative; min-height:0; }
 .state { padding:12px; border-radius:10px; font-weight:700; border:2px solid; margin-bottom:10px; overflow-wrap:anywhere; }
 .state.mine { color:#12561f; background:#e6f4e8; }
 .state.other { color:#0a4796; background:#e5eefb; }
+.state.retest { color:#6b3200; background:#ffe9d1; }
+.next { font-weight:700; margin-bottom:10px; }
+.next.failed { padding:12px; border-radius:10px; border:2px solid #555; background:#ececec; }
 .state.wait { color:#4a3200; background:#fff3c4; }
 textarea { width:100%; min-height:84px; border:2px solid #555; border-radius:8px; padding:10px; resize:vertical; }
+.result { white-space:pre-line; margin:12px 0 0; overflow-wrap:anywhere; }
 .remark { border-top:1px solid #bbb; padding:10px 0; overflow-wrap:anywhere; }
 .remark p { margin:2px 0 0; white-space:pre-wrap; }
 .dot { display:inline-block; width:11px; height:11px; border-radius:50%; margin-right:6px; }
@@ -94,7 +98,7 @@ textarea { width:100%; min-height:84px; border:2px solid #555; border-radius:8px
     <input id="search" type="search" placeholder="Search site name" aria-label="Search site name" autocomplete="off">
     <select id="state" aria-label="State"></select>
     <div class="seg" id="status" role="group" aria-label="Status">
-      <button data-v="all" aria-pressed="true">All</button><button data-v="pending" aria-pressed="false">Pending</button><button data-v="done" aria-pressed="false">Done</button>
+      <button data-v="all" aria-pressed="true">All</button><button data-v="pending" aria-pressed="false">Pending</button><button data-v="retest" aria-pressed="false">Retest</button><button data-v="failed" aria-pressed="false">Failed</button><button data-v="done" aria-pressed="false">Done</button>
     </div>
     <div class="seg" id="view" role="group" aria-label="View">
       <button data-v="map" aria-pressed="true">Map</button><button data-v="list" aria-pressed="false">List</button>
@@ -160,6 +164,10 @@ let view = 'map';
 const queue = () => store.get('queue', []);
 const queuedFor = id => queue().filter(a => a.site_id === id && a.key === key);
 const isMine = s => s.done && s.done_by === data.me.name;
+/* Stage comes from the backend. Data kept on the phone by the older version has none. */
+const stage = s => s.stage || (s.done ? 'tested' : 'pending');
+const toVisit = s => stage(s) === 'pending' || stage(s) === 'retest';
+const bucket = s => ({ tested: 'done', closed: 'done' })[stage(s)] || stage(s);
 
 /* ---------- Dates: always Malaysia time, dd/Mon/yyyy h:mm am/pm ---------- */
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -240,7 +248,7 @@ function report(a, r) {
   const site = data && data.sites.find(s => s.id === a.site_id);
   const by = site && site.done_by;
   if (r.ok && r.result === 'saved') {
-    toast(a.action === 'done' ? 'Saved. Marked as done.' : a.action === 'undo' ? 'Saved. Site is pending again.' : 'Remark saved.');
+    toast(a.action === 'done' ? 'Saved. Marked as done.' : a.action === 'undo' ? 'Saved. The test was undone.' : 'Remark saved.');
     return;
   }
   const why = r.result === 'already_done' ? 'Already done by ' + (by || 'someone else') + '. Your "done" was not saved.'
@@ -291,10 +299,12 @@ function showInvalid(k) {
 /* ---------- Map ---------- */
 let map = null, meDot = null, meRing = null, fitted = false, watch = null, centreNext = false;
 const pins = new Map();
-const COLOUR = { pending: '#c62828', mine: '#1b7a2f', other: '#0d5bc0' };
-const kind = s => !s.done ? 'pending' : isMine(s) ? 'mine' : 'other';
+const COLOUR = { pending: '#c62828', mine: '#1b7a2f', other: '#0d5bc0', retest: '#d35400', failed: '#555' };
+const kind = s => bucket(s) !== 'done' ? stage(s) : isMine(s) ? 'mine' : 'other';
 function pinSvg(k, waiting, h) {
   const mark = k === 'pending' ? '<circle cx="18" cy="17" r="6" fill="#fff"/>'
+    : k === 'retest' ? '<path d="M25 17a7 7 0 11-2.300-5.200" fill="none" stroke="#fff" stroke-width="3.500"/><path d="M26.500 7v7.500H19z" fill="#fff"/>'
+    : k === 'failed' ? '<path d="M18 8.500v10.500M18 22v4" stroke="#fff" stroke-width="4.500"/>'
     : '<path d="M10 17.5l5.5 5.5L26.500 11.500" fill="none" stroke="#fff" stroke-width="4.500" stroke-linecap="round" stroke-linejoin="round"/>';
   const wait = waiting ? '<circle cx="28" cy="8" r="7.500" fill="#ffca28" stroke="#111" stroke-width="1.500"/><path d="M28 4v4.500h3" fill="none" stroke="#111" stroke-width="1.800"/>' : '';
   return `<svg width="${h * 36 / 46}" height="${h}" viewBox="0 0 36 46" aria-hidden="true"><path d="M18 45C14 36 2 28 2 17a16 16 0 0132 0c0 11-12 19-16 28z" fill="${COLOUR[k]}" stroke="#fff" stroke-width="2"/>${mark}${wait}</svg>`;
@@ -322,7 +332,7 @@ function drawPins() {
     p.marker.setLatLng([s.lat, s.lon]);
     if (p.look !== look) {
       p.look = look;
-      const word = { pending: 'pending', mine: 'done by you', other: 'done by someone else' }[k];
+      const word = { pending: 'pending', retest: 'retest', failed: 'failed, waiting for CD', mine: 'done by you', other: 'done by someone else' }[k];
       p.marker.options.alt = p.marker.options.title = s.name + ', ' + word;
       p.marker.setIcon(L.divIcon({ className: 'pin' + (picked ? ' picked' : ''), html: pinSvg(k, waiting, 46), iconSize: [36, 46], iconAnchor: [18, 45] }));
       p.marker.setZIndexOffset(picked ? 1000 : 0);
@@ -367,7 +377,7 @@ function distance(a, b) {
 /* ---------- Screen ---------- */
 function shown() {
   const t = filter.text.trim().toLowerCase();
-  return data.sites.filter(s => (filter.status === 'all' || (filter.status === 'done') === s.done)
+  return data.sites.filter(s => (filter.status === 'all' || filter.status === bucket(s))
     && (!filter.state || s.state === filter.state) && (!t || s.name.toLowerCase().includes(t)));
 }
 function setHtml(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
@@ -382,7 +392,7 @@ function render() {
   if (!map) makeMap();
   startGps();
   $('me').textContent = 'You are: ' + data.me.name;
-  $('count').textContent = data.sites.filter(s => s.done).length + ' / ' + data.sites.length + ' done';
+  $('count').textContent = data.sites.filter(s => !toVisit(s)).length + ' / ' + data.sites.length + ' done';
   const p = parts(syncedAt), today = parts(Date.now()).date === p.date;
   $('sync').textContent = (offline ? 'No signal. ' : '') + 'Last sync ' + (today ? p.time : p.date + ' ' + p.time);
   const n = queue().length;
@@ -402,14 +412,16 @@ function drawNotices() {
 function drawList() {
   const from = listFrom && me ? listFrom : null;
   const rows = shown().map(s => ({ s, km: from ? distance(from, s) : null }));
-  const pending = rows.filter(r => !r.s.done), done = rows.filter(r => r.s.done);
+  const pending = rows.filter(r => toVisit(r.s)), done = rows.filter(r => !toVisit(r.s));
   if (from) pending.sort((a, b) => a.km - b.km);
   const row = ({ s, km }) => {
     const k = kind(s);
-    const text = queuedFor(s.id).length ? 'Waiting to sync' : k === 'pending' ? 'Pending' : k === 'mine' ? 'Done by you' : 'Done by ' + s.done_by;
+    const text = queuedFor(s.id).length ? 'Waiting to sync' : k === 'pending' ? 'Pending' : k === 'retest' ? 'Retest' : k === 'failed' ? 'Failed, waiting for CD'
+      : (k === 'mine' ? 'Done by you' : s.done_by ? 'Done by ' + s.done_by : 'Done') + (stage(s) === 'closed' ? ', closed' : '');
     return `<button class="row" data-id="${esc(s.id)}">${pinSvg(k, queuedFor(s.id).length > 0, 38)}<span><b>${esc(s.name)}</b><small>${esc(s.district)}, ${esc(s.state)}<br>${esc(text)}</small></span>${km === null ? '' : `<span class="km">${km < 10 ? km.toFixed(1) : Math.round(km)} km</span>`}</button>`;
   };
-  const bad = data.problems ? `<div class="note">${data.problems} row(s) in the Sites tab have no correct lat and lon, so they are not shown.</div>` : '';
+  const bad = (data.problems ? `<div class="note">${data.problems} row(s) in the Sites tab have no correct lat and lon, so they are not shown.</div>` : '')
+    + (data.tracker_error ? `<div class="note">${esc(data.tracker_error)}. DTA and retest status may be old.</div>` : '');
   setHtml($('list'), bad + (pending.concat(done).map(row).join('') || '<div class="note">No site matches your search or filter.</div>'));
 }
 
@@ -445,15 +457,22 @@ function drawSheet() {
   if (change) {
     h = `<div class="state wait">${change.action === 'done' ? 'Mark as done' : 'Undo'}: ${waitText(change)}</div>`
       + (change.action_id === sending ? '' : `<button class="link" data-do="cancel" data-a="${change.action_id}">Cancel this</button>`);
-  } else if (!s.done) {
+  } else if (stage(s) === 'pending') {
     h = '<button class="btn main" data-do="done">Mark as done</button>';
+  } else if (stage(s) === 'retest') {
+    h = `<div class="state retest">Retest needed${s.done_by ? '. Last test: ' + esc(s.done_by) + ', ' + when(s.done_at) : ''}</div>`
+      + '<button class="btn main" data-do="done">Mark retest as done</button>';
   } else {
     const mine = isMine(s), at = when(s.done_at);
-    h = `<div class="state ${mine ? 'mine' : 'other'}">✓ ${mine ? 'You marked this done' : 'Already done by ' + esc(s.done_by || 'someone')}${at ? ', ' + at : ''}</div>`;
-    if (mine || data.me.admin) h += askUndo
-      ? '<div>Change this site back to pending?</div><div class="pair"><button class="btn warn" data-do="undo-yes">Yes, undo</button><button class="btn" data-do="undo-no">No</button></div>'
+    const next = { tested: 'Waiting for DTA check.', failed: 'Failed. Waiting for CD decision.', closed: 'Closed. No more test needed.' }[stage(s)];
+    h = !s.done ? '' : `<div class="state ${mine ? 'mine' : 'other'}">✓ ${mine ? 'You marked this done' : 'Already done by ' + esc(s.done_by || 'someone')}${at ? ', ' + at : ''}</div>`;
+    h += `<div class="next ${stage(s)}">${next}</div>`;
+    if (s.done && (mine || data.me.admin)) h += askUndo
+      ? `<div>${(s.earlier || []).length ? 'Undo this test?' : 'Change this site back to pending?'}</div><div class="pair"><button class="btn warn" data-do="undo-yes">Yes, undo</button><button class="btn" data-do="undo-no">No</button></div>`
       : '<button class="btn" data-do="undo">Undo</button>';
   }
+  if (s.result) h += `<p class="result"><b>DTA result</b>\n${esc(s.result)}</p>`;
+  if ((s.earlier || []).length) h += `<p class="result"><b>Earlier tests</b>\n${s.earlier.map(t => t.by ? esc(t.by) + ', ' + when(t.at) : 'Not marked on the map').reverse().join('\n')}</p>`;
   setHtml($('s-status'), h);
 
   const waiting = q.filter(a => a.action === 'remark').reverse().map(a =>
@@ -490,7 +509,7 @@ $('s-status').onclick = e => {
     return render();
   }
   askUndo = what === 'undo';
-  if (what === 'done') act('done', s);
+  if (what === 'done') act('done', s, { seen_by: s.done_by, seen_at: s.done_at });
   else if (what === 'undo-yes') act('undo', s, { seen_by: s.done_by, seen_at: s.done_at });
   else drawSheet();
 };

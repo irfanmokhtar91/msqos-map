@@ -12,8 +12,17 @@ var TABS = {
   Sites: ['id', 'name', 'lat', 'lon', 'state', 'district', 'batch', 'status', 'done_by', 'done_at', 'updated_at'],
   Remarks: ['action_id', 'site_id', 'name', 'text', 'created_at', 'received_at'],
   Users: ['key', 'name', 'role', 'active', 'colour'],
+  // One row for each retest marked on the map. It keeps the test before it, and the tracker text seen at that time.
+  Retests: ['action_id', 'site_id', 'name', 'done_at', 'prev_by', 'prev_at', 'tracker_seen', 'state'],
+  // A copy of what the main tracker says. The script fills it. Do not edit it by hand.
+  Tracker: ['site_id', 'celcom_result', 'celcom_retest', 'digi_result', 'digi_retest'],
   Log: ['action_id', 'action', 'site_id', 'name', 'result', 'text', 'pressed_at', 'received_at']
 };
+
+// The main tracker. It is only ever read: the script has a read-only permission for it.
+// Its id is kept in the script properties, not here.
+var TRACKER_TABS = ['Perlis', 'Perak', 'Kedah'];
+var TRACKER_EVERY_MS = 60000;
 
 /* ---------- Web app ---------- */
 
@@ -37,6 +46,7 @@ function handle_(req) {
   if (!user) return { ok: false, error: 'invalid_key' };
   if (req.action === 'load') {
     ensureSiteIds_();
+    refreshTracker_();
     return { ok: true, data: snapshot_(user) };
   }
   if (['done', 'undo', 'remark'].indexOf(req.action) < 0 || !ID_RE.test(String(req.action_id || ''))) {
@@ -84,8 +94,13 @@ function act_(user, req) {
     var s = tab_('Sites').getRange(row, 8, 1, 4).getValues()[0];
     var isDone = String(s[0]).trim().toLowerCase() === 'done';
     var by = String(s[1]).trim();
+    var before = stages_()[siteId];
     if (req.action === 'done') {
-      if (isDone) {
+      if (before.stage === 'retest' && String(req.seen_by || '') === by && String(req.seen_at || '') === iso_(s[2])) {
+        append_('Retests', [id, siteId, user.name, stamp_(pressed), by, isDone ? cellTime_(s[2]) : '', before.seen, 'active']);
+        writeText_('Sites', row, 8, ['done', user.name, stamp_(pressed), stamp_(now)]);
+        result = 'saved';
+      } else if (isDone) {
         result = by === user.name ? 'saved' : 'already_done';
       } else {
         writeText_('Sites', row, 8, ['done', user.name, stamp_(pressed), stamp_(now)]);
@@ -96,11 +111,20 @@ function act_(user, req) {
         result = 'saved';
       } else if (by !== user.name && user.role !== 'admin') {
         result = 'not_allowed';
+      } else if (before.stage === 'retest') {
+        result = 'changed';
       } else if (String(req.seen_by || '') !== by || String(req.seen_at || '') !== iso_(s[2])) {
         // The record changed after this phone last saw it, so this undo was meant for another one.
         result = 'changed';
       } else {
-        writeText_('Sites', row, 8, ['pending', '', '', stamp_(now)]);
+        // Undo of a retest brings back the test before it.
+        var last = before.retests[before.retests.length - 1];
+        if (last && last.by === by && last.at === iso_(s[2])) {
+          writeText_('Sites', row, 8, [last.prev_by ? 'done' : 'pending', last.prev_by, last.prev_at, stamp_(now)]);
+          writeText_('Retests', last.row, 8, ['undone']);
+        } else {
+          writeText_('Sites', row, 8, ['pending', '', '', stamp_(now)]);
+        }
         result = 'saved';
       }
     }
@@ -121,6 +145,7 @@ function pressedAt_(req, now) {
 function snapshot_(user) {
   var at = Date.now();
   var problems = 0;
+  var stages = stages_();
   var sites = rows_('Sites').filter(function (r) {
     if (r.join('') === '') return false;
     var lat = num_(r[2]), lon = num_(r[3]);
@@ -129,7 +154,9 @@ function snapshot_(user) {
     return ok;
   }).map(function (r) {
     var done = String(r[7]).trim().toLowerCase() === 'done';
+    var st = stages[String(r[0])];
     return {
+      stage: st.stage, result: st.result, earlier: st.retests.map(function (t) { return { by: t.prev_by, at: iso_(t.prev_at) }; }),
       id: String(r[0]), name: String(r[1]), lat: num_(r[2]), lon: num_(r[3]),
       state: String(r[4]).trim(), district: String(r[5]).trim(), batch: String(r[6]), done: done,
       done_by: done ? String(r[8]).trim() : '', done_at: done ? iso_(r[9]) : ''
@@ -143,7 +170,10 @@ function snapshot_(user) {
     if (/^#[0-9a-f]{6}$/i.test(String(r[4]))) colours[String(r[1]).trim()] = String(r[4]);
   });
   var data = { at: at, me: { name: user.name, admin: user.role === 'admin' }, sites: sites, remarks: remarks, colours: colours };
-  if (user.role === 'admin') data.problems = problems;
+  if (user.role === 'admin') {
+    data.problems = problems;
+    data.tracker_error = PropertiesService.getScriptProperties().getProperty('TRACKER_ERROR') || '';
+  }
   return data;
 }
 
@@ -188,6 +218,115 @@ function badSiteIds_() {
   return bad;
 }
 
+/* ---------- Main tracker: DTA result, CD decision, retest ---------- */
+
+/**
+ * stage of each site:
+ *   pending  not tested yet
+ *   tested   marked done on the map, waiting for DTA
+ *   failed   DTA fail, waiting for the CD decision
+ *   retest   DTA fail and CD has decided: go again
+ *   closed   DTA pass, or no more action
+ */
+function stages_() {
+  var tracker = {}, retests = {}, out = {};
+  rows_('Tracker').forEach(function (r) { tracker[String(r[0])] = r.slice(1).map(String); });
+  rows_('Retests').forEach(function (r, i) {
+    if (String(r[7]) !== 'active') return;
+    (retests[String(r[1])] = retests[String(r[1])] || []).push({
+      row: i + 2, by: String(r[2]), at: iso_(r[3]), prev_by: String(r[4]), prev_at: cellTime_(r[5]), seen: String(r[6])
+    });
+  });
+  rows_('Sites').forEach(function (r) {
+    var id = String(r[0]), done = String(r[7]).trim().toLowerCase() === 'done';
+    var t = tracker[id] || ['', '', '', ''], list = retests[id] || [], seen = t.join(' | ');
+    var stage = trackerStage_(t);
+    if (stage === 'open') stage = done ? 'tested' : 'pending';
+    // Retested on the map, and the tracker still says the same as before that retest: DTA has not checked it yet.
+    var last = list[list.length - 1];
+    if (last && done && last.at === iso_(r[9]) && last.seen === seen) stage = 'tested';
+    var parts = [];
+    if (t[0] || t[1]) parts.push('Celcom: ' + [t[0], t[1] === 'NO' ? '' : t[1]].filter(String).join('. '));
+    if (t[2] || t[3]) parts.push('Digi: ' + [t[2], t[3] === 'NO' ? '' : t[3]].filter(String).join('. '));
+    if (!out[id]) out[id] = { stage: stage, seen: seen, retests: list, result: parts.join('\n') };
+  });
+  return out;
+}
+
+function trackerStage_(t) {
+  var a = [opState_(t[0], t[1]), opState_(t[2], t[3])];
+  if (a.indexOf('failed') >= 0) return 'failed';
+  if (a.indexOf('retest') >= 0) return 'retest';
+  return a[0] === 'closed' && a[1] === 'closed' ? 'closed' : 'open';
+}
+
+function opState_(result, retest) {
+  if (/pass on retest|no further action/i.test(retest)) return 'closed';
+  if (!result) return 'open';
+  // "Not Pass ... | Retest 27-Oct-26: PASS ..." counts by its last part.
+  var last = result.split(/retest/i).pop();
+  if (/\bpass\b/i.test(last) && !/not pass|fail/i.test(last)) return 'closed';
+  if (/^no$/i.test(retest)) return 'closed';
+  return !retest || /cd decide/i.test(retest) ? 'failed' : 'retest';
+}
+
+/** Copy the DTA result and Retest columns of our sites into the Tracker tab, at most once a minute. */
+function refreshTracker_() {
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('TRACKER_ID') || Date.now() - Number(props.getProperty('TRACKER_AT') || 0) < TRACKER_EVERY_MS) return;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    if (Date.now() - Number(props.getProperty('TRACKER_AT') || 0) < TRACKER_EVERY_MS) return;
+    props.setProperty('TRACKER_AT', String(Date.now()));
+    var rows = readTracker_();
+    var old = rows_('Tracker').map(function (r) { return r.join('\t'); });
+    var fresh = rows.map(function (r) { return r.join('\t'); });
+    if (old.join('\n') !== fresh.join('\n')) {
+      while (rows.length < old.length) rows.push(['', '', '', '', '']);
+      var sh = tab_('Tracker');
+      if (rows.length + 1 > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), rows.length);
+      if (rows.length) sh.getRange(2, 1, rows.length, 5).setNumberFormat('@').setRichTextValues(rows.map(function (r) { return r.map(rich_); }));
+      SpreadsheetApp.flush();
+    }
+    props.deleteProperty('TRACKER_ERROR');
+  } catch (err) {
+    // Keep the last good copy, so the map keeps working. The admin sees a note.
+    console.error(err && err.stack || err);
+    props.setProperty('TRACKER_ERROR', 'Main tracker could not be read on ' + Utilities.formatDate(new Date(), TZ, 'dd/MMM/yyyy h:mm a'));
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function readTracker_() {
+  var res = Sheets.Spreadsheets.Values.batchGet(PropertiesService.getScriptProperties().getProperty('TRACKER_ID'), { ranges: TRACKER_TABS.map(function (t) { return "'" + t + "'!A:AZ"; }) });
+  var list = [];
+  res.valueRanges.forEach(function (v, i) {
+    var head = v.values[0].map(String);
+    var col = ['S.P.', 'Location_Name', 'Latitude', 'Longitude', 'Remarks', 'Retest'].map(function (h) {
+      var c = head.indexOf(h);
+      if (c < 0) throw new Error('Column ' + h + ' not found in tracker tab ' + TRACKER_TABS[i]);
+      return c;
+    });
+    v.values.slice(1).forEach(function (r) {
+      list.push(col.map(function (c) { return String(r[c] === undefined ? '' : r[c]).trim(); }));
+    });
+  });
+  var plain = function (s) { return String(s).toLowerCase().replace(/[^a-z0-9]/g, ''); };
+  return rows_('Sites').filter(function (s) { return s[0] !== '' && s[1] !== ''; }).map(function (s) {
+    var hit = list.filter(function (r) { return plain(r[1]) === plain(s[1]); });
+    if (!hit.length) hit = list.filter(function (r) {
+      return r[2] && Math.abs(num_(r[2]) - num_(s[2])) < 0.0003 && Math.abs(num_(r[3]) - num_(s[3])) < 0.0003;
+    });
+    var of = function (sp) {
+      var h = hit.filter(function (r) { return r[0].toUpperCase() === sp; }).pop();
+      return h ? [h[4], h[5]] : ['', ''];
+    };
+    return [String(s[0])].concat(of('CELCOM'), of('DIGI'));
+  });
+}
+
 /* ---------- Sheet helpers ---------- */
 
 function tab_(name) {
@@ -211,10 +350,10 @@ function findRow_(name, col, value) {
 
 /** Rich text is always stored as typed, so "=1+1" can never turn into a formula. */
 function writeText_(name, row, col, values) {
-  tab_(name).getRange(row, col, 1, values.length).setNumberFormat('@').setRichTextValues([values.map(function (v) {
-    return SpreadsheetApp.newRichTextValue().setText(String(v)).build();
-  })]);
+  tab_(name).getRange(row, col, 1, values.length).setNumberFormat('@').setRichTextValues([values.map(rich_)]);
 }
+
+function rich_(v) { return SpreadsheetApp.newRichTextValue().setText(String(v)).build(); }
 
 function append_(name, values) {
   var sh = tab_(name), row = sh.getLastRow() + 1;
@@ -226,6 +365,8 @@ function num_(v) { return typeof v === 'number' ? v : Number(String(v).trim().re
 
 /** Time as kept in the sheet, always Malaysia time: 2026-12-29 14:16:00 */
 function stamp_(d) { return Utilities.formatDate(d, TZ, 'yyyy-MM-dd HH:mm:ss'); }
+
+function cellTime_(v) { return v instanceof Date ? stamp_(v) : String(v); }
 
 /** Sheet time to ISO. Also reads a real date cell, in case someone typed one by hand. */
 function iso_(v) {
@@ -305,6 +446,7 @@ function setup() {
   });
   var blank = ss.getSheetByName('Sheet1');
   if (blank && blank.getLastRow() === 0) ss.deleteSheet(blank);
+  if (typeof SEED_TRACKER_ID !== 'undefined') PropertiesService.getScriptProperties().setProperty('TRACKER_ID', SEED_TRACKER_ID);
   // Seed.gs is private and is not in the repo.
   if (typeof SEED_USERS !== 'undefined') SEED_USERS.forEach(function (u) {
     if (!rows_('Users').some(function (r) { return r[1] === u[0]; })) addUser_(u[0], u[1], u[2]);
