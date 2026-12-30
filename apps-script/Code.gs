@@ -93,7 +93,7 @@ function act_(user, req) {
     result = 'saved';
   } else {
     var s = tab_('Sites').getRange(row, 8, 1, 4).getValues()[0];
-    var isDone = String(s[0]).trim().toLowerCase() === 'done';
+    var isDone = tested_(s[0]);
     var by = String(s[1]).trim();
     var before = stages_()[siteId];
     if (req.action === 'done') {
@@ -121,7 +121,9 @@ function act_(user, req) {
         // Undo of a retest brings back the test before it.
         var last = before.retests[before.retests.length - 1];
         if (last && last.by === by && last.at === iso_(s[2])) {
-          writeText_('Sites', row, 8, [last.prev_by ? 'done' : 'pending', last.prev_by, last.prev_at, stamp_(now)]);
+          // Same tracker text as then, but it does not ask for a retest: the retest came from status "retest".
+          var manual = last.seen === before.seen && before.tracker !== 'retest';
+          writeText_('Sites', row, 8, [manual ? 'retest' : last.prev_by ? 'done' : 'pending', last.prev_by, last.prev_at, stamp_(now)]);
           writeText_('Retests', last.row, 8, ['undone']);
         } else {
           writeText_('Sites', row, 8, ['pending', '', '', stamp_(now)]);
@@ -154,7 +156,7 @@ function snapshot_(user) {
     if (!ok) problems++;
     return ok;
   }).map(function (r) {
-    var done = String(r[7]).trim().toLowerCase() === 'done';
+    var done = tested_(r[7]);
     var st = stages[String(r[0])];
     return {
       stage: st.stage, result: st.result, earlier: st.retests.map(function (t) { return { by: t.prev_by, at: iso_(t.prev_at) }; }),
@@ -239,21 +241,25 @@ function stages_() {
     });
   });
   rows_('Sites').forEach(function (r) {
-    var id = String(r[0]), done = String(r[7]).trim().toLowerCase() === 'done';
+    var id = String(r[0]), done = tested_(r[7]);
     var t = tracker[id] || ['', '', '', '', '', ''], list = retests[id] || [];
     var seen = [t[0], t[1], t[3], t[4]].join(' | ');
-    var stage = trackerStage_(t);
+    var base = trackerStage_(t), stage = base;
     if (stage === 'open') stage = done ? 'tested' : 'pending';
     // Retested on the map, and the tracker still says the same as before that retest: DTA has not checked it yet.
     var last = list[list.length - 1];
     if (last && done && last.at === iso_(r[9]) && last.seen === seen) stage = 'tested';
+    if (String(r[7]).trim().toLowerCase() === 'retest') stage = 'retest';
     var parts = [];
     if (t[0] || t[1]) parts.push('Celcom: ' + [t[0], t[1] === 'NO' ? '' : t[1]].filter(String).join('. '));
     if (t[3] || t[4]) parts.push('Digi: ' + [t[3], t[4] === 'NO' ? '' : t[4]].filter(String).join('. '));
-    if (!out[id]) out[id] = { stage: stage, seen: seen, retests: list, result: parts.join('\n') };
+    if (!out[id]) out[id] = { stage: stage, tracker: base, seen: seen, retests: list, result: parts.join('\n') };
   });
   return out;
 }
+
+/** Status in Sites: pending, done, or retest. "retest" is typed by hand to send a site back, whatever the main tracker says. */
+function tested_(status) { return /^(done|retest)$/i.test(String(status).trim()); }
 
 function trackerStage_(t) {
   var a = [opState_(t[0], t[1], t[2]), opState_(t[3], t[4], t[5])];
