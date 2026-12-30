@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0b3d2e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="MSQOS Map">
+<title>MSQOS Map</title>
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<style>
+:root { --red:#c62828; --green:#1b7a2f; --blue:#0d5bc0; --ink:#111; --line:#8a8a8a; --bar:#0b3d2e; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+html,body { height:100%; margin:0; }
+body { font:17px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:#fff; overflow:hidden; }
+button,input,select,textarea { font:inherit; color:inherit; }
+button { cursor:pointer; }
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible { outline:3px solid #ffb300; outline-offset:1px; }
+
+#message { height:100%; display:flex; align-items:center; justify-content:center; padding:24px; text-align:center; font-size:21px; font-weight:600; }
+#app { height:100%; height:100dvh; display:flex; flex-direction:column; }
+
+header { background:var(--bar); color:#fff; padding:calc(8px + env(safe-area-inset-top)) 12px 8px; display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 12px; }
+#me { font-weight:700; overflow-wrap:anywhere; }
+#count { font-weight:700; white-space:nowrap; }
+#sync { flex-basis:100%; font-size:15px; }
+#waiting { background:#ffca28; color:#111; font-weight:700; padding:8px 12px; }
+
+#tools { padding:8px; display:grid; grid-template-columns:1fr 1fr; gap:8px; border-bottom:1px solid var(--line); }
+#tools input,#tools select { width:100%; min-width:0; height:46px; border:2px solid #555; border-radius:8px; background:#fff; padding:0 10px; }
+.seg { display:flex; border:2px solid #555; border-radius:8px; overflow:hidden; height:46px; }
+.seg button { flex:1; border:0; background:#fff; padding:0 4px; }
+.seg button + button { border-left:1px solid #555; }
+.seg button[aria-pressed=true] { background:var(--bar); color:#fff; font-weight:700; }
+#status,#view { grid-column:1 / -1; }
+
+main { flex:1; position:relative; min-height:0; }
+#map { position:absolute; inset:0; background:#dfe6e2; }
+#locate { position:absolute; right:12px; bottom:32px; z-index:900; min-height:52px; padding:0 18px; border-radius:26px; border:2px solid #111; background:#fff; font-weight:700; }
+.pin { background:none; border:0; }
+.pin svg { display:block; filter:drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
+.pin.picked svg { transform:scale(1.3); transform-origin:50% 100%; }
+
+#list { position:absolute; inset:0; overflow-y:auto; background:#fff; padding-bottom:24px; }
+.row { display:flex; gap:12px; align-items:center; width:100%; min-height:68px; padding:10px 12px; border:0; border-bottom:1px solid #bbb; background:#fff; text-align:left; }
+.row svg { flex:none; }
+.row b { display:block; line-height:1.25; }
+.row small,.quiet { color:#444; font-size:15px; }
+.row .km { margin-left:auto; white-space:nowrap; font-weight:700; }
+.note { padding:14px 12px; color:#333; }
+
+#sheet { position:fixed; left:0; right:0; bottom:0; z-index:1100; max-width:560px; margin:0 auto; max-height:78dvh; overflow-y:auto; overscroll-behavior:contain; background:#fff; border-radius:16px 16px 0 0; box-shadow:0 -4px 24px rgba(0,0,0,.45); padding:0 16px calc(16px + env(safe-area-inset-bottom)); }
+#sheet .head { position:sticky; top:0; background:#fff; padding:14px 0 6px; display:flex; gap:10px; align-items:flex-start; z-index:1; }
+#sheet h2 { margin:0; font-size:20px; line-height:1.25; flex:1; overflow-wrap:anywhere; }
+#sheet h3 { font-size:17px; margin:18px 0 6px; }
+#close { flex:none; min-width:76px; height:46px; border:2px solid #555; border-radius:8px; background:#fff; }
+.pair { display:flex; gap:10px; margin:12px 0; }
+.pair > * { flex:1; }
+.btn { display:flex; align-items:center; justify-content:center; min-height:52px; padding:6px 12px; border:2px solid #111; border-radius:10px; background:#fff; color:#111; font-weight:700; text-decoration:none; text-align:center; }
+.btn.main { width:100%; min-height:66px; font-size:21px; background:var(--green); border-color:var(--green); color:#fff; }
+.btn.save { background:var(--bar); border-color:var(--bar); color:#fff; width:100%; }
+.btn.warn { background:var(--red); border-color:var(--red); color:#fff; }
+.btn:disabled { opacity:.55; }
+.state { padding:12px; border-radius:10px; font-weight:700; border:2px solid; margin-bottom:10px; overflow-wrap:anywhere; }
+.state.mine { color:#12561f; background:#e6f4e8; }
+.state.other { color:#0a4796; background:#e5eefb; }
+.state.wait { color:#4a3200; background:#fff3c4; }
+textarea { width:100%; min-height:84px; border:2px solid #555; border-radius:8px; padding:10px; resize:vertical; }
+.remark { border-top:1px solid #bbb; padding:10px 0; overflow-wrap:anywhere; }
+.remark p { margin:2px 0 0; white-space:pre-wrap; }
+.dot { display:inline-block; width:11px; height:11px; border-radius:50%; margin-right:6px; }
+.link { border:0; background:none; text-decoration:underline; padding:8px 0; min-height:44px; }
+
+#toast { position:fixed; left:12px; right:12px; top:calc(70px + env(safe-area-inset-top)); z-index:1300; max-width:520px; margin:0 auto; background:#111; color:#fff; border-radius:10px; padding:14px 16px; font-weight:600; pointer-events:none; }
+#notices { max-height:30dvh; overflow-y:auto; }
+.notice { display:flex; gap:10px; align-items:center; background:#fde0dc; border-bottom:1px solid var(--red); padding:8px 12px; }
+.notice span { flex:1; overflow-wrap:anywhere; }
+.notice button { min-width:56px; height:44px; border:2px solid #111; border-radius:8px; background:#fff; }
+@media (min-width:800px) { #tools { grid-template-columns:2fr 1fr 2fr 1fr; } #status,#view { grid-column:auto; } }
+</style>
+</head>
+<body>
+<div id="message" role="status">Loading…</div>
+<div id="app" hidden>
+  <header><span id="me"></span><span id="count"></span><span id="sync"></span></header>
+  <div id="waiting" role="status" hidden></div>
+  <div id="notices" role="alert"></div>
+  <div id="tools">
+    <input id="search" type="search" placeholder="Search site name" aria-label="Search site name" autocomplete="off">
+    <select id="state" aria-label="State"></select>
+    <div class="seg" id="status" role="group" aria-label="Status">
+      <button data-v="all" aria-pressed="true">All</button><button data-v="pending" aria-pressed="false">Pending</button><button data-v="done" aria-pressed="false">Done</button>
+    </div>
+    <div class="seg" id="view" role="group" aria-label="View">
+      <button data-v="map" aria-pressed="true">Map</button><button data-v="list" aria-pressed="false">List</button>
+    </div>
+  </div>
+  <main>
+    <div id="map"></div>
+    <button id="locate">Locate me</button>
+    <div id="list" hidden></div>
+  </main>
+</div>
+<section id="sheet" role="dialog" aria-labelledby="s-name" hidden>
+  <div class="head"><h2 id="s-name"></h2><button id="close">Close</button></div>
+  <div id="s-info" class="quiet"></div>
+  <div class="pair">
+    <a class="btn" id="s-gmaps" target="_blank" rel="noopener">Google Maps</a>
+    <a class="btn" id="s-waze" target="_blank" rel="noopener">Waze</a>
+  </div>
+  <div id="s-status"></div>
+  <h3>Remarks</h3>
+  <textarea id="s-text" maxlength="500" placeholder="Write a remark" aria-label="Write a remark"></textarea>
+  <button class="btn save" id="s-save">Save remark</button>
+  <div id="s-remarks"></div>
+</section>
+<div id="toast" role="status" hidden></div>
+
+<script src="vendor/leaflet.js"></script>
+<script>
+'use strict';
+const API_URL = 'https://script.google.com/macros/s/AKfycbxNypHfyXjdJJI-xCUUXoxyU_naGSGSo5YRD0vlvVCiQbup0Vg-_Zi1ByS2ESCIiYfk/exec';
+const POLL_MS = 20000, TIMEOUT_MS = 30000;
+const INVALID = 'Invalid link. Ask Irfan for your link.';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+
+/* ---------- Phone storage. Falls back to memory if the browser refuses it. ---------- */
+const mem = {};
+const store = {
+  get(k, d) {
+    if (k in mem) return mem[k];
+    try { const v = localStorage.getItem('msqos.' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; }
+  },
+  set(k, v) {
+    try { localStorage.setItem('msqos.' + k, JSON.stringify(v)); delete mem[k]; return true; }
+    catch (e) { mem[k] = v; return false; }
+  },
+  del(k) { delete mem[k]; try { localStorage.removeItem('msqos.' + k); } catch (e) {} }
+};
+
+/* ---------- State ---------- */
+let key = '';            // key of the person using this page
+let data = null;         // last data from the backend
+let syncedAt = 0;        // when that data arrived
+let offline = false;     // the last request failed
+let sending = '';        // action_id being sent now
+let openId = null;       // site in the bottom sheet
+let askUndo = false;
+let me = null;           // {lat, lon, acc}
+let filter = { status: 'all', state: '', text: '' };
+let view = 'map';
+
+const queue = () => store.get('queue', []);
+const queuedFor = id => queue().filter(a => a.site_id === id && a.key === key);
+const isMine = s => s.done && s.done_by === data.me.name;
+
+/* ---------- Dates: always Malaysia time, dd/Mon/yyyy h:mm am/pm ---------- */
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const two = n => String(n).padStart(2, '0');
+function parts(t) {
+  const d = new Date(new Date(t).getTime() + 8 * 3600e3);   // Malaysia is UTC+8 all year
+  const h = d.getUTCHours();
+  return { date: two(d.getUTCDate()) + '/' + MONTHS[d.getUTCMonth()] + '/' + d.getUTCFullYear(),
+           time: (h % 12 || 12) + ':' + two(d.getUTCMinutes()) + (h < 12 ? ' am' : ' pm') };
+}
+function when(t) { if (!t || isNaN(new Date(t))) return ''; const p = parts(t); return p.date + ' ' + p.time; }
+
+/* ---------- Backend ---------- */
+class Offline extends Error {}
+async function call(body) {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), TIMEOUT_MS);
+  try {
+    const r = await fetch(API_URL, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body), signal: stop.signal, credentials: 'omit', cache: 'no-store'
+    });
+    const j = await r.json();
+    if (typeof j.ok !== 'boolean' || j.error === 'busy' || j.error === 'server_error') throw new Error(j.error);
+    return j;
+  } catch (e) { throw new Offline(e.message); }
+  finally { clearTimeout(timer); }
+}
+
+function takeData(d, forKey) {
+  if (forKey !== key || !d) return;
+  if (data && d.at < data.at) return;          // an older answer that arrived late
+  data = d; syncedAt = Date.now(); offline = false;
+  store.set('key', key);
+  store.set('data', { key, syncedAt, data });
+}
+
+let syncing = null, again = false;
+/** Send what is waiting, then get fresh data. Only one runs at a time. */
+function sync() {
+  if (syncing) { again = true; return syncing; }
+  syncing = (async () => {
+    do { again = false; await syncOnce(); } while (again);
+  })().finally(() => { syncing = null; });
+  return syncing;
+}
+async function syncOnce() {
+  const k = key;
+  let fresh = false;
+  try {
+    const blocked = {};
+    let a;
+    while ((a = queue().find(x => !blocked[x.key]))) {
+      sending = a.action_id; render();
+      const r = await call({ ...a, site_name: undefined, sent_at: new Date().toISOString() });
+      sending = '';
+      if (r.error === 'invalid_key') { blocked[a.key] = true; continue; }   // keep it: the link may be opened again later
+      store.set('queue', queue().filter(x => x.action_id !== a.action_id));
+      if (r.data) { takeData(r.data, a.key); if (a.key === key) fresh = true; }
+      report(a, r);
+      render();
+    }
+    if (!fresh && k) {
+      const r = await call({ key: k, action: 'load' });
+      if (k !== key) return;
+      if (r.error === 'invalid_key') return showInvalid(k);
+      takeData(r.data, k);
+    }
+    offline = false;
+  } catch (e) {
+    if (!(e instanceof Offline)) throw e;
+    offline = true;
+  } finally { sending = ''; }
+  render();
+}
+
+/** Tell the user how a sent action ended. Bad news stays on screen until they press OK. */
+function report(a, r) {
+  const site = data && data.sites.find(s => s.id === a.site_id);
+  const by = site && site.done_by;
+  if (r.ok && r.result === 'saved') {
+    toast(a.action === 'done' ? 'Saved. Marked as done.' : a.action === 'undo' ? 'Saved. Site is pending again.' : 'Remark saved.');
+    return;
+  }
+  const why = r.result === 'already_done' ? 'Already done by ' + (by || 'someone else') + '. Your "done" was not saved.'
+    : r.result === 'not_allowed' ? 'Only ' + (by || 'the person who marked it') + ' or an admin can undo this.'
+    : r.result === 'changed' ? 'This site changed before your undo arrived. Nothing was undone.'
+    : r.result === 'no_site' ? 'This site is no longer in the list. Not saved.'
+    : 'Not saved. Please try again.';
+  const extra = a.action === 'remark' ? ' Your remark: ' + a.text : '';
+  store.set('notices', store.get('notices', []).concat({ id: a.action_id, text: a.site_name + ': ' + why + extra }));
+}
+
+function act(action, site, more) {
+  const a = { key, action, site_id: site.id, site_name: site.name, action_id: newId(), pressed_at: new Date().toISOString(), ...more };
+  if (!store.set('queue', queue().concat(a))) toast('This phone cannot keep unsent work. Do not close this page until it is saved.');
+  sync();
+  render();
+}
+function newId() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+/* ---------- Which user ---------- */
+function start() {
+  let h = location.hash.slice(1);
+  try { h = decodeURIComponent(h); } catch (e) {}
+  h = h.trim().toLowerCase();
+  const k = h || store.get('key', '');
+  if (k === key && data) return;
+  key = k; data = null; syncedAt = 0; closeSheet();
+  if (!key) return showInvalid('');
+  // Keep the key in the address, so "Add to Home screen" saves the personal link.
+  if (!h) history.replaceState(null, '', '#' + key);
+  const old = store.get('data', null);
+  if (old && old.key === key) { data = old.data; syncedAt = old.syncedAt; }
+  $('app').hidden = true; $('message').hidden = false; $('message').textContent = 'Loading…';
+  render();
+  sync();
+}
+function showInvalid(k) {
+  const old = store.get('data', null);
+  if (old && old.key === k) store.del('data');
+  data = null; closeSheet(); clearPins();
+  $('list').innerHTML = ''; $('toast').hidden = true;
+  $('app').hidden = true; $('message').hidden = false; $('message').textContent = INVALID;
+}
+
+/* ---------- Map ---------- */
+let map = null, meDot = null, meRing = null, fitted = false, watch = null, centreNext = false;
+const pins = new Map();
+const COLOUR = { pending: '#c62828', mine: '#1b7a2f', other: '#0d5bc0' };
+const kind = s => !s.done ? 'pending' : isMine(s) ? 'mine' : 'other';
+function pinSvg(k, waiting, h) {
+  const mark = k === 'pending' ? '<circle cx="18" cy="17" r="6" fill="#fff"/>'
+    : '<path d="M10 17.5l5.5 5.5L26.500 11.500" fill="none" stroke="#fff" stroke-width="4.500" stroke-linecap="round" stroke-linejoin="round"/>';
+  const wait = waiting ? '<circle cx="28" cy="8" r="7.500" fill="#ffca28" stroke="#111" stroke-width="1.500"/><path d="M28 4v4.500h3" fill="none" stroke="#111" stroke-width="1.800"/>' : '';
+  return `<svg width="${h * 36 / 46}" height="${h}" viewBox="0 0 36 46" aria-hidden="true"><path d="M18 45C14 36 2 28 2 17a16 16 0 0132 0c0 11-12 19-16 28z" fill="${COLOUR[k]}" stroke="#fff" stroke-width="2"/>${mark}${wait}</svg>`;
+}
+function makeMap() {
+  map = L.map('map', { zoomControl: false }).setView([5.7, 100.6], 8);
+  L.control.zoom({ position: 'topright' }).addTo(map);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+  }).addTo(map);
+  map.on('click', closeSheet);
+}
+function clearPins() { pins.forEach(p => p.marker.remove()); pins.clear(); fitted = false; }
+function drawPins() {
+  const show = new Set(shown().map(s => s.id)), all = new Set(data.sites.map(s => s.id));
+  pins.forEach((p, id) => { if (!all.has(id)) { p.marker.remove(); pins.delete(id); } });
+  data.sites.forEach(s => {
+    const k = kind(s), waiting = queuedFor(s.id).length > 0, picked = s.id === openId;
+    const look = [k, waiting, picked, s.name].join('|');
+    let p = pins.get(s.id);
+    if (!p) {
+      p = { marker: L.marker([s.lat, s.lon], { alt: s.name }).on('click', () => openSheet(s.id)) };
+      pins.set(s.id, p);
+    }
+    p.marker.setLatLng([s.lat, s.lon]);
+    if (p.look !== look) {
+      p.look = look;
+      const word = { pending: 'pending', mine: 'done by you', other: 'done by someone else' }[k];
+      p.marker.options.alt = p.marker.options.title = s.name + ', ' + word;
+      p.marker.setIcon(L.divIcon({ className: 'pin' + (picked ? ' picked' : ''), html: pinSvg(k, waiting, 46), iconSize: [36, 46], iconAnchor: [18, 45] }));
+      p.marker.setZIndexOffset(picked ? 1000 : 0);
+    }
+    if (show.has(s.id) !== map.hasLayer(p.marker)) show.has(s.id) ? p.marker.addTo(map) : p.marker.remove();
+  });
+  if (!fitted && data.sites.length && view === 'map') {
+    fitted = true;
+    map.invalidateSize();
+    map.fitBounds(data.sites.map(s => [s.lat, s.lon]), { padding: [30, 40], animate: false });
+  }
+}
+
+/* ---------- My position ---------- */
+let listFrom = null;
+function startGps() {
+  if (watch !== null || !navigator.geolocation) return;
+  watch = navigator.geolocation.watchPosition(p => {
+    me = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
+    if (map) {
+      const at = [me.lat, me.lon];
+      if (!meDot) {
+        meRing = L.circle(at, { radius: me.acc, color: '#0d5bc0', weight: 1, fillOpacity: .12, interactive: false }).addTo(map);
+        meDot = L.circleMarker(at, { radius: 9, color: '#fff', weight: 3, fillColor: '#111', fillOpacity: 1, interactive: false }).addTo(map);
+      }
+      meDot.setLatLng(at); meRing.setLatLng(at).setRadius(me.acc);
+      if (centreNext) { centreNext = false; $('toast').hidden = true; map.setView(at, Math.max(map.getZoom(), 13)); }
+    }
+    // Sort the list again only after a real move, so rows do not jump under a finger.
+    if (!listFrom || distance(listFrom, me) > 0.2) { listFrom = me; if (data && !$('app').hidden) drawList(); }
+  }, e => {
+    if (e.code === 1) stopGps();
+    if (centreNext) { centreNext = false; toast(e.code === 1 ? 'Location is off. Allow location for this page in your browser settings.' : 'Cannot find your position yet. Try again in an open area.'); }
+  }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 30000 });
+}
+function stopGps() { if (watch !== null) navigator.geolocation.clearWatch(watch); watch = null; }
+function distance(a, b) {
+  const r = Math.PI / 180, x = Math.sin((b.lat - a.lat) * r / 2), y = Math.sin((b.lon - a.lon) * r / 2);
+  return 12742 * Math.asin(Math.sqrt(x * x + Math.cos(a.lat * r) * Math.cos(b.lat * r) * y * y));
+}
+
+/* ---------- Screen ---------- */
+function shown() {
+  const t = filter.text.trim().toLowerCase();
+  return data.sites.filter(s => (filter.status === 'all' || (filter.status === 'done') === s.done)
+    && (!filter.state || s.state === filter.state) && (!t || s.name.toLowerCase().includes(t)));
+}
+function setHtml(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
+
+function render() {
+  drawNotices();
+  if (!data) {
+    if (offline && key && $('message').textContent !== INVALID) $('message').textContent = 'No signal. Your sites will load when the signal returns.';
+    return;
+  }
+  $('message').hidden = true; $('app').hidden = false;
+  if (!map) makeMap();
+  startGps();
+  $('me').textContent = 'You are: ' + data.me.name;
+  $('count').textContent = data.sites.filter(s => s.done).length + ' / ' + data.sites.length + ' done';
+  const p = parts(syncedAt), today = parts(Date.now()).date === p.date;
+  $('sync').textContent = (offline ? 'No signal. ' : '') + 'Last sync ' + (today ? p.time : p.date + ' ' + p.time);
+  const n = queue().length;
+  $('waiting').hidden = !n;
+  $('waiting').textContent = 'Waiting to sync (' + n + ')';
+  const states = [...new Set(data.sites.map(s => s.state).filter(Boolean))].sort();
+  if (filter.state && !states.includes(filter.state)) filter.state = '';
+  setHtml($('state'), '<option value="">All states</option>' + states.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join(''));
+  $('state').value = filter.state;
+  drawPins(); drawList(); drawSheet();
+}
+
+function drawNotices() {
+  setHtml($('notices'), store.get('notices', []).map(n => `<div class="notice"><span>${esc(n.text)}</span><button data-ok="${esc(n.id)}">OK</button></div>`).join(''));
+}
+
+function drawList() {
+  const from = listFrom && me ? listFrom : null;
+  const rows = shown().map(s => ({ s, km: from ? distance(from, s) : null }));
+  const pending = rows.filter(r => !r.s.done), done = rows.filter(r => r.s.done);
+  if (from) pending.sort((a, b) => a.km - b.km);
+  const row = ({ s, km }) => {
+    const k = kind(s);
+    const text = queuedFor(s.id).length ? 'Waiting to sync' : k === 'pending' ? 'Pending' : k === 'mine' ? 'Done by you' : 'Done by ' + s.done_by;
+    return `<button class="row" data-id="${esc(s.id)}">${pinSvg(k, queuedFor(s.id).length > 0, 38)}<span><b>${esc(s.name)}</b><small>${esc(s.district)}, ${esc(s.state)}<br>${esc(text)}</small></span>${km === null ? '' : `<span class="km">${km < 10 ? km.toFixed(1) : Math.round(km)} km</span>`}</button>`;
+  };
+  const bad = data.problems ? `<div class="note">${data.problems} row(s) in the Sites tab have no correct lat and lon, so they are not shown.</div>` : '';
+  setHtml($('list'), bad + (pending.concat(done).map(row).join('') || '<div class="note">No site matches your search or filter.</div>'));
+}
+
+/* ---------- Bottom sheet. Only its parts are redrawn, so typing is never lost. ---------- */
+const drafts = () => store.get('drafts', {});
+function setDraft(id, text) { const d = drafts(), k = key + '|' + id; if (text) d[k] = text; else delete d[k]; store.set('drafts', d); }
+
+function openSheet(id) {
+  openId = id; askUndo = false;
+  $('s-text').value = drafts()[key + '|' + id] || '';
+  $('sheet').hidden = false; $('sheet').scrollTop = 0;
+  render();
+}
+function closeSheet() {
+  if (openId === null) return;
+  openId = null; $('sheet').hidden = true;
+  if (data) drawPins();
+}
+function dotFor(name) { const c = data.colours[name]; return /^#[0-9a-f]{6}$/i.test(c || '') ? `<span class="dot" style="background:${c}"></span>` : ''; }
+
+function drawSheet() {
+  if (openId === null) return;
+  const s = data.sites.find(x => x.id === openId);
+  if (!s) { closeSheet(); toast('This site was removed from the list.'); return; }
+  $('s-name').textContent = s.name;
+  $('s-info').textContent = s.district + ', ' + s.state + '. Batch ' + s.batch + '. ' + s.lat + ', ' + s.lon;
+  $('s-gmaps').href = 'https://www.google.com/maps/dir/?api=1&destination=' + s.lat + ',' + s.lon;
+  $('s-waze').href = 'https://waze.com/ul?ll=' + s.lat + ',' + s.lon + '&navigate=yes';
+
+  const q = queuedFor(s.id), change = q.find(a => a.action !== 'remark');
+  let h;
+  const waitText = a => a.action_id === sending ? 'Sending…' : 'Waiting to sync. Not saved yet.';
+  if (change) {
+    h = `<div class="state wait">${change.action === 'done' ? 'Mark as done' : 'Undo'}: ${waitText(change)}</div>`
+      + (change.action_id === sending ? '' : `<button class="link" data-do="cancel" data-a="${change.action_id}">Cancel this</button>`);
+  } else if (!s.done) {
+    h = '<button class="btn main" data-do="done">Mark as done</button>';
+  } else {
+    const mine = isMine(s), at = when(s.done_at);
+    h = `<div class="state ${mine ? 'mine' : 'other'}">✓ ${mine ? 'You marked this done' : 'Already done by ' + esc(s.done_by || 'someone')}${at ? ', ' + at : ''}</div>`;
+    if (mine || data.me.admin) h += askUndo
+      ? '<div>Change this site back to pending?</div><div class="pair"><button class="btn warn" data-do="undo-yes">Yes, undo</button><button class="btn" data-do="undo-no">No</button></div>'
+      : '<button class="btn" data-do="undo">Undo</button>';
+  }
+  setHtml($('s-status'), h);
+
+  const waiting = q.filter(a => a.action === 'remark').reverse().map(a =>
+    `<div class="remark"><small class="quiet">${esc(data.me.name)}, ${when(a.pressed_at)}</small><p>${esc(a.text)}</p><b>${waitText(a)}</b></div>`);
+  const saved = data.remarks.map((r, i) => ({ r, i })).filter(x => x.r.site_id === s.id)
+    .sort((a, b) => (Date.parse(b.r.at) || 0) - (Date.parse(a.r.at) || 0) || b.i - a.i)
+    .map(({ r }) => `<div class="remark">${dotFor(r.name)}<small class="quiet"><b>${esc(r.name)}</b>, ${when(r.at)}</small><p>${esc(r.text)}</p></div>`);
+  setHtml($('s-remarks'), waiting.concat(saved).join('') || '<p class="quiet">No remarks yet.</p>');
+}
+
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text; $('toast').hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4500);
+}
+
+/* ---------- Buttons ---------- */
+$('close').onclick = closeSheet;
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+$('s-text').oninput = () => setDraft(openId, $('s-text').value);
+$('s-save').onclick = () => {
+  const text = $('s-text').value.trim(), s = data && data.sites.find(x => x.id === openId);
+  if (!s) return;
+  if (!text) return toast('Write a remark first.');
+  $('s-text').value = ''; setDraft(openId, '');
+  act('remark', s, { text });
+};
+$('s-status').onclick = e => {
+  const b = e.target.closest('[data-do]'), s = data && data.sites.find(x => x.id === openId);
+  if (!b || !s) return;
+  const what = b.dataset.do;
+  if (what === 'cancel') {
+    if (b.dataset.a !== sending) store.set('queue', queue().filter(a => a.action_id !== b.dataset.a));
+    return render();
+  }
+  askUndo = what === 'undo';
+  if (what === 'done') act('done', s);
+  else if (what === 'undo-yes') act('undo', s, { seen_by: s.done_by, seen_at: s.done_at });
+  else drawSheet();
+};
+$('list').onclick = e => { const r = e.target.closest('[data-id]'); if (r) openSheet(r.dataset.id); };
+$('notices').onclick = e => {
+  const b = e.target.closest('[data-ok]');
+  if (b) { store.set('notices', store.get('notices', []).filter(n => n.id !== b.dataset.ok)); drawNotices(); }
+};
+function segment(id, fn) {
+  $(id).onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    [...$(id).children].forEach(x => x.setAttribute('aria-pressed', x === b));
+    fn(b.dataset.v); render();
+  };
+}
+segment('status', v => { filter.status = v; });
+segment('view', v => {
+  view = v;
+  $('list').hidden = v !== 'list'; $('map').hidden = $('locate').hidden = v !== 'map';
+  if (v === 'map') map.invalidateSize();
+});
+$('state').onchange = e => { filter.state = e.target.value; render(); };
+$('search').oninput = e => { filter.text = e.target.value; render(); };
+$('locate').onclick = () => {
+  if (!navigator.geolocation) return toast('This phone does not share its position.');
+  if (me && watch !== null) return map.setView([me.lat, me.lon], Math.max(map.getZoom(), 13));
+  centreNext = true; toast('Finding your position…'); startGps();
+};
+
+/* ---------- When to refresh ---------- */
+setInterval(() => { if (!document.hidden && (key || queue().length)) sync(); }, POLL_MS);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return stopGps();
+  if (data) startGps();
+  if (key) sync();
+});
+addEventListener('online', () => { if (key || queue().length) sync(); });
+addEventListener('offline', () => { offline = true; render(); });
+addEventListener('hashchange', start);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+start();
+</script>
+</body>
+</html>

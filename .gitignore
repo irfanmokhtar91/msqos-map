@@ -1,0 +1,3 @@
+# Site list, names and keys never go in the repo
+seed/
+node_modules/
